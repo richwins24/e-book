@@ -609,13 +609,34 @@ function openScheduleModal(book) {
     el.scheduleModal.classList.remove('hidden');
 }
 
+
+// ===== GitHub 靜態 PDF 書庫 =====
+async function loadGitHubCatalog(){
+    try{
+        const r=await fetch('./books.json?ts='+Date.now(),{cache:'no-store'});
+        if(!r.ok) return [];
+        const rows=await r.json();
+        return (Array.isArray(rows)?rows:[]).filter(x=>x&&x.file).map((x,i)=>({
+            id:'static_'+String(x.id||i), title:String(x.title||x.id||'未命名小說'),
+            size:Number(x.size||0), totalPages:Number(x.totalPages||1), currentPage:1,
+            addedAt:Number(x.addedAt||Date.now()-i), lastReadAt:0, publishAt:null,
+            cover:x.cover||null, pdfUrl:new URL(x.file,document.baseURI).href,
+            bookmarks:[], notes:[], staticBook:true
+        }));
+    }catch(e){ console.warn('books.json 讀取失敗',e); return []; }
+}
+
 // ===== Library =====
 async function loadLibrary() {
+    const staticBooks=await loadGitHubCatalog();
+    let dynamicBooks=[];
     if(isCloudMode()) {
         const {data,error}=await cloud.from('books').select('*').order('created_at',{ascending:false});
-        if(error) { console.error(error); showToast('雲端書庫讀取失敗，改用本機資料','error'); state.books=await db.getAllBooks(); }
-        else state.books=(data||[]).map(b=>({...b,id:b.id,title:b.title||b.name||'未命名小說',size:b.size||0,totalPages:b.total_pages||b.totalPages||0,currentPage:b.current_page||1,addedAt:b.added_at||b.created_at||Date.now(),lastReadAt:b.last_read_at||Date.now(),publishAt:b.publish_at||null,cover:b.cover_url||b.cover||null,pdfUrl:b.pdf_url||b.pdfUrl||null,bookmarks:b.bookmarks||[],notes:b.notes||[]}));
-    } else state.books = await db.getAllBooks();
+        if(error) { console.error(error); showToast('雲端書庫讀取失敗，改用本機資料','error'); dynamicBooks=await db.getAllBooks(); }
+        else dynamicBooks=(data||[]).map(b=>({...b,id:b.id,title:b.title||b.name||'未命名小說',size:b.size||0,totalPages:b.total_pages||b.totalPages||1,currentPage:b.current_page||1,addedAt:b.added_at||b.created_at||Date.now(),lastReadAt:b.last_read_at||Date.now(),publishAt:b.publish_at||null,cover:b.cover_url||b.cover||null,pdfUrl:b.pdf_url||b.pdfUrl||null,bookmarks:b.bookmarks||[],notes:b.notes||[]}));
+    } else dynamicBooks=await db.getAllBooks();
+    const ids=new Set(dynamicBooks.map(b=>b.title));
+    state.books=[...staticBooks,...dynamicBooks.filter(b=>!ids.has(b.title))];
     applyLibraryFilter();
 }
 
@@ -656,7 +677,7 @@ function renderBookGrid(books) {
                 <div class="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition flex items-end p-3">
                     <span class="text-xs font-medium text-brand-400 flex items-center gap-1"><i data-lucide="play-circle" class="w-4 h-4"></i> 開始閱讀</span>
                 </div>
-                ${state.isAdmin?`<button data-id="${book.id}" class="delete-book-btn absolute bottom-2 right-2 p-1.5 bg-slate-900/80 hover:bg-rose-600 text-slate-300 hover:text-white rounded-lg opacity-0 group-hover:opacity-100 transition z-10" title="刪除"><i data-lucide="trash" class="w-3.5 h-3.5"></i></button>`:''}
+                ${state.isAdmin&&!book.staticBook?`<button data-id="${book.id}" class="delete-book-btn absolute bottom-2 right-2 p-1.5 bg-slate-900/80 hover:bg-rose-600 text-slate-300 hover:text-white rounded-lg opacity-0 group-hover:opacity-100 transition z-10" title="刪除"><i data-lucide="trash" class="w-3.5 h-3.5"></i></button>`:''}
             </div>
             <div class="p-3.5 flex-1 flex flex-col justify-between">
                 <div>
@@ -671,7 +692,7 @@ function renderBookGrid(books) {
 
         card.addEventListener('click',e=>{ if(e.target.closest('.delete-book-btn,.schedule-book-btn,.cover-book-btn')) return; openReader(book.id); });
 
-        if(state.isAdmin) {
+        if(state.isAdmin&&!book.staticBook) {
             const overlay=document.createElement('div');
             overlay.className='absolute top-2 left-2 flex gap-1 z-10';
             const coverBtn=document.createElement('button');
@@ -705,7 +726,7 @@ function switchBook(dir) {
 
 // ===== Reader =====
 async function openReader(bookId) {
-    const book=await db.getBook(bookId) || await cloudBookById(bookId);
+    const book=await db.getBook(bookId) || state.books.find(b=>b.id===bookId) || await cloudBookById(bookId);
     if(!book) return;
     state.currentBook=book; state.pageNum=book.currentPage||1; state.rotation=0;
     try {
